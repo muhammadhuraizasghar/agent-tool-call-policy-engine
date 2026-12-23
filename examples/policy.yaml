@@ -1,0 +1,54 @@
+# Example policy for an agent with filesystem, shell, email, and DB tools.
+# Rules are checked in order; the first match decides.
+# Dangerous argument patterns deny immediately, before any allow.
+version: 1
+default: deny
+
+rules:
+  - name: read-workspace-files
+    tool: fs.read
+    action: allow
+    reason: reading workspace files is safe
+    arg_deny_patterns:
+      path: '\.\./|/etc/|/root/|\.ssh|\.env'
+    max_calls_per_minute: 120
+
+  - name: write-workspace-files
+    tool: fs.write
+    action: require-approval
+    reason: writes need a human check
+    arg_deny_patterns:
+      path: '\.\./|/etc/|/root/|\.ssh|\.env'
+
+  - name: shell-safe-commands
+    tool: shell.exec
+    action: allow
+    reason: allowlisted read-only and build commands
+    arg_patterns:
+      command: '^(ls|cat|pwd|go test|go build|git status|git diff)\b'
+    arg_deny_patterns:
+      command: 'rm\s+-rf|sudo|curl.*\|\s*sh|chmod\s+777|mkfs|dd\s+if='
+    max_calls_per_minute: 30
+
+  - name: shell-everything-else
+    tool: shell.exec
+    action: require-approval
+    reason: unlisted shell commands need approval
+    arg_deny_patterns:
+      command: 'rm\s+-rf|sudo|curl.*\|\s*sh|chmod\s+777|mkfs|dd\s+if='
+
+  - name: email-needs-approval
+    tool: email.send
+    action: require-approval
+    reason: outbound email is irreversible
+    max_calls_per_minute: 10
+
+  - name: db-readonly
+    tool: db.query
+    action: allow
+    reason: read-only queries are safe
+    arg_patterns:
+      sql: '(?i)^\s*select\b'
+    arg_deny_patterns:
+      sql: '(?i)\b(drop|delete|truncate|alter)\b'
+    max_calls_per_minute: 60

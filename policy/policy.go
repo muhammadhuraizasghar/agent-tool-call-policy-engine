@@ -1,0 +1,287 @@
+// Package policy evaluates LLM agent tool calls against declarative
+// safety, permission, and rate-limit policies before execution.
+//
+// An Engine is safe for concurrent use. Evaluation is deterministic:
+// rules are checked in file order, the first matching rule decides,
+// and every decision can be written to an append-only JSONL audit log.
+package policy
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Action is the decision outcome for a tool call.
+type Action string
+
+const (
+	Allow           Action = "allow"
+	Deny            Action = "deny"
+	RequireApproval Action = "require-approval"
+)
+
+// Rule is one declarative policy rule. Empty match fields match anything.
+type Rule struct {
+	Name string `yaml:"name"`
+	// Tool is an exact tool name, a glob with * wildcards, or "*".
+	Tool string `yaml:"tool"`
+	// Action taken when the rule matches.
+	Action Action `yaml:"action"`
+	// Reason is returned with the decision and written to the audit log.
+	Reason string `yaml:"reason"`
+	// ArgPatterns maps argument names to regular expressions the
+	// argument's string form must match for the rule to apply.
+	ArgPatterns map[string]string `yaml:"arg_patterns"`
+	// ArgDenyPatterns maps argument names to regular expressions that,
+	// when matched, make the rule apply as a deny regardless of Action.
+	// Use it for dangerous argument values such as "rm -rf" or "..".
+	ArgDenyPatterns map[string]string `yaml:"arg_deny_patterns"`
+	// MaxCallsPerMinute, when > 0, rate-limits matching calls.
+	MaxCallsPerMinute int `yaml:"max_calls_per_minute"`
+
+	argRes     map[string]*regexp.Regexp
+	argDenyRes map[string]*regexp.Regexp
+}
+
+// File is the on-disk policy document.
+type File struct {
+	Version int    `yaml:"version"`
+	Default Action `yaml:"default"`
+	Rules   []Rule `yaml:"rules"`
+}
+
+// Call is one proposed tool invocation from an agent.
+type Call struct {
+	Tool      string         `json:"tool"`
+	Arguments map[string]any `json:"arguments"`
+	AgentID   string         `json:"agent_id,omitempty"`
+}
+
+// Decision is the engine's verdict for a Call.
+type Decision struct {
+	Action    Action    `json:"action"`
+	Rule      string    `json:"rule,omitempty"`
+	Reason    string    `json:"reason"`
+	Tool      string    `json:"tool"`
+	AgentID   string    `json:"agent_id,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// Engine evaluates calls against a loaded policy.
+type Engine struct {
+	file  File
+	audit *AuditLog
+	now   func() time.Time
+
+	mu      sync.Mutex
+	windows map[string][]time.Time // rule name -> recent allowed call times
+}
+
+// LoadFile reads and validates a YAML policy file.
+func LoadFile(path string) (*Engine, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(data)
+}
+
+// Parse validates a YAML policy document and returns an Engine.
+func Parse(data []byte) (*Engine, error) {
+	var f File
+	if err := yaml.Unmarshal(data, &f); err != nil {
+		return nil, fmt.Errorf("parse policy: %w", err)
+	}
+	if f.Default == "" {
+		f.Default = Deny // fail closed
+	}
+	if err := validAction(f.Default); err != nil {
+		return nil, fmt.Errorf("default: %w", err)
+	}
+	seen := map[string]bool{}
+	for i := range f.Rules {
+		r := &f.Rules[i]
+		if r.Name == "" {
+			return nil, fmt.Errorf("rule %d: name is required", i)
+		}
+		if seen[r.Name] {
+			return nil, fmt.Errorf("rule %q: duplicate name", r.Name)
+		}
+		seen[r.Name] = true
+		if r.Tool == "" {
+			return nil, fmt.Errorf("rule %q: tool is required", r.Name)
+		}
+		if err := validAction(r.Action); err != nil {
+			return nil, fmt.Errorf("rule %q: %w", r.Name, err)
+		}
+		if r.MaxCallsPerMinute < 0 {
+			return nil, fmt.Errorf("rule %q: max_calls_per_minute must be >= 0", r.Name)
+		}
+		var err error
+		if r.argRes, err = compileAll(r.ArgPatterns); err != nil {
+			return nil, fmt.Errorf("rule %q arg_patterns: %w", r.Name, err)
+		}
+		if r.argDenyRes, err = compileAll(r.ArgDenyPatterns); err != nil {
+			return nil, fmt.Errorf("rule %q arg_deny_patterns: %w", r.Name, err)
+		}
+	}
+	return &Engine{file: f, now: time.Now, windows: map[string][]time.Time{}}, nil
+}
+
+// WithAudit attaches a JSONL audit log; every decision is appended.
+func (e *Engine) WithAudit(a *AuditLog) *Engine {
+	e.audit = a
+	return e
+}
+
+func validAction(a Action) error {
+	switch a {
+	case Allow, Deny, RequireApproval:
+		return nil
+	}
+	return fmt.Errorf("invalid action %q (want allow, deny, or require-approval)", a)
+}
+
+func compileAll(patterns map[string]string) (map[string]*regexp.Regexp, error) {
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]*regexp.Regexp, len(patterns))
+	for arg, pattern := range patterns {
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("argument %q: %w", arg, err)
+		}
+		out[arg] = re
+	}
+	return out, nil
+}
+
+// Evaluate decides whether call may execute. It never executes anything.
+func (e *Engine) Evaluate(call Call) Decision {
+	now := e.now().UTC()
+	d := Decision{Tool: call.Tool, AgentID: call.AgentID, Timestamp: now}
+
+	matched := false
+	for i := range e.file.Rules {
+		r := &e.file.Rules[i]
+		if !toolMatches(r.Tool, call.Tool) {
+			continue
+		}
+		// Dangerous argument values deny immediately, before allow rules.
+		if arg, pattern, hit := matchAny(r.argDenyRes, call.Arguments); hit {
+			d.Action, d.Rule = Deny, r.Name
+			d.Reason = fmt.Sprintf("argument %q matches deny pattern %q", arg, pattern)
+			e.record(d)
+			return d
+		}
+		if !matchAll(r.argRes, call.Arguments) {
+			continue
+		}
+		matched = true
+		d.Action, d.Rule, d.Reason = r.Action, r.Name, r.Reason
+		if d.Reason == "" {
+			d.Reason = fmt.Sprintf("matched rule %q", r.Name)
+		}
+		if r.Action == Allow && r.MaxCallsPerMinute > 0 && !e.takeToken(r, now) {
+			d.Action = Deny
+			d.Reason = fmt.Sprintf("rate limit exceeded: %d calls/minute for rule %q", r.MaxCallsPerMinute, r.Name)
+		}
+		break
+	}
+	if !matched {
+		d.Action = e.file.Default
+		d.Reason = fmt.Sprintf("no rule matched; default action %q applies", e.file.Default)
+	}
+	e.record(d)
+	return d
+}
+
+// takeToken records an allowed call in the rule's sliding 1-minute
+// window and reports whether it fits within the limit.
+func (e *Engine) takeToken(r *Rule, now time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cutoff := now.Add(-time.Minute)
+	kept := e.windows[r.Name][:0]
+	for _, t := range e.windows[r.Name] {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= r.MaxCallsPerMinute {
+		e.windows[r.Name] = kept
+		return false
+	}
+	e.windows[r.Name] = append(kept, now)
+	return true
+}
+
+func (e *Engine) record(d Decision) {
+	if e.audit != nil {
+		// Audit failures must not change the decision; the caller can
+		// monitor the log file. Errors are intentionally swallowed here
+		// and surfaced by AuditLog.Write for direct users.
+		_ = e.audit.Write(d)
+	}
+}
+
+// toolMatches supports exact names and * globs, e.g. "fs.*" or "*".
+func toolMatches(pattern, tool string) bool {
+	if pattern == "*" || pattern == tool {
+		return true
+	}
+	parts := strings.Split(pattern, "*")
+	if len(parts) == 1 {
+		return false
+	}
+	rest := tool
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		idx := strings.Index(rest, part)
+		if idx < 0 || (i == 0 && idx != 0) {
+			return false
+		}
+		rest = rest[idx+len(part):]
+	}
+	last := parts[len(parts)-1]
+	return last == "" || strings.HasSuffix(tool, last)
+}
+
+func argString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case nil:
+		return ""
+	default:
+		return fmt.Sprintf("%v", t)
+	}
+}
+
+func matchAll(res map[string]*regexp.Regexp, args map[string]any) bool {
+	for arg, re := range res {
+		v, ok := args[arg]
+		if !ok || !re.MatchString(argString(v)) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchAny(res map[string]*regexp.Regexp, args map[string]any) (string, string, bool) {
+	for arg, re := range res {
+		if v, ok := args[arg]; ok && re.MatchString(argString(v)) {
+			return arg, re.String(), true
+		}
+	}
+	return "", "", false
+}
