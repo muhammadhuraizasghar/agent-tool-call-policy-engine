@@ -1,0 +1,192 @@
+package policy
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testPolicy = `
+version: 1
+default: deny
+rules:
+  - name: read-safe
+    tool: fs.read
+    action: allow
+    arg_deny_patterns:
+      path: '\.\./|/etc/'
+    max_calls_per_minute: 3
+  - name: shell-allowlist
+    tool: shell.exec
+    action: allow
+    arg_patterns:
+      command: '^(ls|go test)\b'
+    arg_deny_patterns:
+      command: 'rm\s+-rf|sudo'
+  - name: shell-rest
+    tool: shell.exec
+    action: require-approval
+    arg_deny_patterns:
+      command: 'rm\s+-rf|sudo'
+  - name: any-email
+    tool: 'email.*'
+    action: require-approval
+`
+
+func mustParse(t *testing.T, doc string) *Engine {
+	t.Helper()
+	e, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	return e
+}
+
+func TestEvaluate(t *testing.T) {
+	tests := []struct {
+		name string
+		call Call
+		want Action
+		rule string
+	}{
+		{"read allowed", Call{Tool: "fs.read", Arguments: map[string]any{"path": "README.md"}}, Allow, "read-safe"},
+		{"path traversal denied", Call{Tool: "fs.read", Arguments: map[string]any{"path": "../secret"}}, Deny, "read-safe"},
+		{"etc denied", Call{Tool: "fs.read", Arguments: map[string]any{"path": "/etc/passwd"}}, Deny, "read-safe"},
+		{"allowlisted shell", Call{Tool: "shell.exec", Arguments: map[string]any{"command": "go test ./..."}}, Allow, "shell-allowlist"},
+		{"unlisted shell needs approval", Call{Tool: "shell.exec", Arguments: map[string]any{"command": "make deploy"}}, RequireApproval, "shell-rest"},
+		{"rm rf denied outright", Call{Tool: "shell.exec", Arguments: map[string]any{"command": "rm -rf /"}}, Deny, "shell-allowlist"},
+		{"sudo denied outright", Call{Tool: "shell.exec", Arguments: map[string]any{"command": "sudo ls"}}, Deny, "shell-allowlist"},
+		{"glob tool match", Call{Tool: "email.send", Arguments: map[string]any{"to": "a@b.c"}}, RequireApproval, "any-email"},
+		{"unknown tool default deny", Call{Tool: "crypto.mine"}, Deny, ""},
+		{"missing arg fails pattern", Call{Tool: "shell.exec", Arguments: map[string]any{}}, RequireApproval, "shell-rest"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := mustParse(t, testPolicy)
+			d := e.Evaluate(tt.call)
+			if d.Action != tt.want || d.Rule != tt.rule {
+				t.Errorf("got action=%s rule=%q reason=%q, want action=%s rule=%q",
+					d.Action, d.Rule, d.Reason, tt.want, tt.rule)
+			}
+			if d.Reason == "" {
+				t.Error("reason must never be empty")
+			}
+		})
+	}
+}
+
+func TestRateLimit(t *testing.T) {
+	e := mustParse(t, testPolicy)
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	call := Call{Tool: "fs.read", Arguments: map[string]any{"path": "a.txt"}}
+	for i := 0; i < 3; i++ {
+		if d := e.Evaluate(call); d.Action != Allow {
+			t.Fatalf("call %d: got %s, want allow", i+1, d.Action)
+		}
+	}
+	if d := e.Evaluate(call); d.Action != Deny || !strings.Contains(d.Reason, "rate limit") {
+		t.Fatalf("4th call: got %s %q, want rate-limit deny", d.Action, d.Reason)
+	}
+	now = now.Add(61 * time.Second)
+	if d := e.Evaluate(call); d.Action != Allow {
+		t.Fatalf("after window: got %s, want allow", d.Action)
+	}
+}
+
+func TestParseValidation(t *testing.T) {
+	tests := []struct{ name, doc string }{
+		{"bad action", "rules:\n  - {name: r, tool: t, action: maybe}\n"},
+		{"missing name", "rules:\n  - {tool: t, action: allow}\n"},
+		{"missing tool", "rules:\n  - {name: r, action: allow}\n"},
+		{"duplicate name", "rules:\n  - {name: r, tool: a, action: allow}\n  - {name: r, tool: b, action: deny}\n"},
+		{"bad regex", "rules:\n  - {name: r, tool: t, action: allow, arg_patterns: {x: '['}}\n"},
+		{"negative rate", "rules:\n  - {name: r, tool: t, action: allow, max_calls_per_minute: -1}\n"},
+		{"bad default", "default: maybe\nrules: []\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Parse([]byte(tt.doc)); err == nil {
+				t.Error("expected error, got nil")
+			}
+		})
+	}
+}
+
+func TestDefaultIsDeny(t *testing.T) {
+	e := mustParse(t, "rules: []\n")
+	if d := e.Evaluate(Call{Tool: "anything"}); d.Action != Deny {
+		t.Errorf("empty policy must fail closed, got %s", d.Action)
+	}
+}
+
+func TestAuditLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "decisions.jsonl")
+	audit, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := mustParse(t, testPolicy).WithAudit(audit)
+	e.Evaluate(Call{Tool: "fs.read", Arguments: map[string]any{"path": "x"}, AgentID: "a1"})
+	e.Evaluate(Call{Tool: "shell.exec", Arguments: map[string]any{"command": "rm -rf /"}})
+	if err := audit.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 audit lines, got %d: %s", len(lines), data)
+	}
+	if !strings.Contains(lines[0], `"action":"allow"`) || !strings.Contains(lines[1], `"action":"deny"`) {
+		t.Errorf("unexpected audit content: %s", data)
+	}
+}
+
+func TestToolMatches(t *testing.T) {
+	tests := []struct {
+		pattern, tool string
+		want          bool
+	}{
+		{"*", "anything", true},
+		{"fs.read", "fs.read", true},
+		{"fs.read", "fs.write", false},
+		{"fs.*", "fs.read", true},
+		{"fs.*", "db.read", false},
+		{"*.send", "email.send", true},
+		{"*.send", "email.receive", false},
+	}
+	for _, tt := range tests {
+		if got := toolMatches(tt.pattern, tt.tool); got != tt.want {
+			t.Errorf("toolMatches(%q, %q) = %v, want %v", tt.pattern, tt.tool, got, tt.want)
+		}
+	}
+}
+
+func BenchmarkEvaluateAllow(b *testing.B) {
+	e, err := Parse([]byte(testPolicy))
+	if err != nil {
+		b.Fatal(err)
+	}
+	call := Call{Tool: "fs.read", Arguments: map[string]any{"path": "README.md"}}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = e.Evaluate(call)
+	}
+}
+
+func BenchmarkEvaluateDenyPattern(b *testing.B) {
+	e, err := Parse([]byte(testPolicy))
+	if err != nil {
+		b.Fatal(err)
+	}
+	call := Call{Tool: "shell.exec", Arguments: map[string]any{"command": "rm -rf /"}}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = e.Evaluate(call)
+	}
+}
