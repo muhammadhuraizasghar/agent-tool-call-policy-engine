@@ -190,3 +190,25 @@ func BenchmarkEvaluateDenyPattern(b *testing.B) {
 		_ = e.Evaluate(call)
 	}
 }
+
+func TestParseRejectsUnknownFields(t *testing.T) {
+	// A misspelled safety field must be an error, not a silently
+	// dropped deny pattern.
+	typos := []string{
+		"version: 1\ndefault: deny\nrules:\n  - name: r\n    tool: shell.exec\n    action: allow\n    arg_deny_pattern:\n      command: 'rm -rf'\n",
+		"version: 1\ndefaults: deny\nrules: []\n",
+		"version: 1\ndefault: deny\nrules:\n  - name: r\n    tool: fs.read\n    action: allow\n    max_call_per_minute: 5\n",
+	}
+	for _, doc := range typos {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("Parse accepted unknown field in:\n%s", doc)
+		}
+	}
+}
+
+func TestParseRejectsSecondDocument(t *testing.T) {
+	doc := "version: 1\ndefault: deny\nrules: []\n---\nversion: 1\ndefault: allow\nrules: []\n"
+	if _, err := Parse([]byte(doc)); err == nil {
+		t.Fatal("Parse accepted a second YAML document")
+	}
+}

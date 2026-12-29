@@ -7,7 +7,9 @@
 package policy
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -95,7 +97,23 @@ func LoadFile(path string) (*Engine, error) {
 // Parse validates a YAML policy document and returns an Engine.
 func Parse(data []byte) (*Engine, error) {
 	var f File
-	if err := yaml.Unmarshal(data, &f); err != nil {
+	// Strict decoding: an unknown field is almost always a typo, and a
+	// typo in a safety field (arg_deny_pattern for arg_deny_patterns)
+	// must fail loudly instead of silently dropping the protection.
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&f); err != nil && err != io.EOF {
+		// io.EOF means an empty or comment-only file: keep the old
+		// behaviour of an empty policy, which defaults to deny below.
+		return nil, fmt.Errorf("parse policy: %w", err)
+	}
+	// A second YAML document would be silently ignored by a single
+	// Decode; reject it so no rules hide in an unread document.
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("parse policy: multiple YAML documents are not allowed")
+		}
 		return nil, fmt.Errorf("parse policy: %w", err)
 	}
 	if f.Default == "" {
