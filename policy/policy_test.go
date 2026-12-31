@@ -272,3 +272,93 @@ rules:
 	}
 }
 
+func TestEvaluateNonStringArguments(t *testing.T) {
+	// Arguments arrive as decoded JSON, so numbers, booleans and
+	// nested values reach the pattern matcher in string form.
+	e := mustParse(t, `
+version: 1
+default: deny
+rules:
+  - name: small-transfer
+    tool: payments.transfer
+    action: allow
+    arg_patterns:
+      amount: '^\d{1,3}$'
+      confirmed: '^true$'
+    arg_deny_patterns:
+      note: 'urgent'
+  - name: transfer-rest
+    tool: payments.transfer
+    action: require-approval
+`)
+	small := Call{Tool: "payments.transfer", Arguments: map[string]any{
+		"amount": float64(250), "confirmed": true, "note": "rent",
+	}}
+	if d := e.Evaluate(small); d.Action != Allow {
+		t.Errorf("small confirmed transfer: got %s %q, want allow", d.Action, d.Reason)
+	}
+	large := Call{Tool: "payments.transfer", Arguments: map[string]any{
+		"amount": float64(5000), "confirmed": true, "note": "rent",
+	}}
+	if d := e.Evaluate(large); d.Action != RequireApproval {
+		t.Errorf("large transfer: got %s, want require-approval", d.Action)
+	}
+	urgent := Call{Tool: "payments.transfer", Arguments: map[string]any{
+		"amount": float64(10), "confirmed": true,
+		"note": map[string]any{"text": "urgent please"},
+	}}
+	if d := e.Evaluate(urgent); d.Action != Deny {
+		t.Errorf("deny pattern inside nested value: got %s, want deny", d.Action)
+	}
+}
+
+func TestToolMatchesMiddleGlob(t *testing.T) {
+	tests := []struct {
+		pattern, tool string
+		want          bool
+	}{
+		{"fs.*.read", "fs.docs.read", true},
+		{"fs.*.read", "fs.docs.write", false},
+		{"fs.*.read", "db.docs.read", false},
+		{"*.*", "email.send", true},
+		{"a*a", "a", false}, // each literal part must consume input
+		{"a*a", "aba", true},
+	}
+	for _, tt := range tests {
+		if got := toolMatches(tt.pattern, tt.tool); got != tt.want {
+			t.Errorf("toolMatches(%q, %q) = %v, want %v",
+				tt.pattern, tt.tool, got, tt.want)
+		}
+	}
+}
+
+func TestAuditLogAppendsAcrossReopen(t *testing.T) {
+	// Restarting the service must extend the audit history, never
+	// truncate it.
+	path := filepath.Join(t.TempDir(), "decisions.jsonl")
+	for i := 0; i < 2; i++ {
+		audit, err := OpenAuditLog(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := mustParse(t, testPolicy).WithAudit(audit)
+		e.Evaluate(Call{Tool: "fs.read", Arguments: map[string]any{"path": "x"}})
+		if err := audit.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(data)), "\n"); len(lines) != 2 {
+		t.Fatalf("want 2 audit lines after reopen, got %d: %s", len(lines), data)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("audit log permissions = %o, want 600", perm)
+	}
+}
