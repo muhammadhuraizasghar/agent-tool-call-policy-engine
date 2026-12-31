@@ -374,3 +374,17 @@ func TestEvaluateBlankToolIsDenied(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRejectsUnsupportedVersionAndPaddedFields(t *testing.T) {
+	for name, doc := range map[string]string{
+		"future version":   "version: 2\ndefault: deny\n",
+		"negative version": "version: -1\ndefault: deny\n",
+		"padded tool":      "version: 1\nrules:\n  - name: r\n    tool: ' fs.read'\n    action: allow\n",
+		"padded name":      "version: 1\nrules:\n  - name: ' r'\n    tool: fs.read\n    action: allow\n",
+		"blank tool":       "version: 1\nrules:\n  - name: r\n    tool: '  '\n    action: allow\n",
+	} {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("%s: Parse succeeded, want error", name)
+		}
+	}
+}

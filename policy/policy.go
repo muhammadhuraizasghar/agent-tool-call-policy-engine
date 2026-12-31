@@ -119,6 +119,12 @@ func Parse(data []byte) (*Engine, error) {
 		}
 		return nil, fmt.Errorf("parse policy: %w", err)
 	}
+	// Only version 1 semantics are implemented; a future version must
+	// fail loudly instead of being evaluated with v1 rules. Version 0
+	// means the field was omitted (empty-file behaviour above).
+	if f.Version != 0 && f.Version != 1 {
+		return nil, fmt.Errorf("unsupported policy version %d (want 1)", f.Version)
+	}
 	if f.Default == "" {
 		f.Default = Deny // fail closed
 	}
@@ -128,15 +134,23 @@ func Parse(data []byte) (*Engine, error) {
 	seen := map[string]bool{}
 	for i := range f.Rules {
 		r := &f.Rules[i]
-		if r.Name == "" {
+		if strings.TrimSpace(r.Name) == "" {
 			return nil, fmt.Errorf("rule %d: name is required", i)
+		}
+		if r.Name != strings.TrimSpace(r.Name) {
+			return nil, fmt.Errorf("rule %q: name must not have surrounding whitespace", r.Name)
 		}
 		if seen[r.Name] {
 			return nil, fmt.Errorf("rule %q: duplicate name", r.Name)
 		}
 		seen[r.Name] = true
-		if r.Tool == "" {
+		if strings.TrimSpace(r.Tool) == "" {
 			return nil, fmt.Errorf("rule %q: tool is required", r.Name)
+		}
+		// " fs.read" would load fine and then never match, silently
+		// disabling the rule; reject it at load time instead.
+		if r.Tool != strings.TrimSpace(r.Tool) {
+			return nil, fmt.Errorf("rule %q: tool must not have surrounding whitespace", r.Name)
 		}
 		if err := validAction(r.Action); err != nil {
 			return nil, fmt.Errorf("rule %q: %w", r.Name, err)
