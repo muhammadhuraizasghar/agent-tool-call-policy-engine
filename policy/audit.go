@@ -20,6 +20,14 @@ func OpenAuditLog(path string) (*AuditLog, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The 0600 above only applies when the file is created. A log left
+	// over from an earlier run (or pre-created by a deploy script with
+	// default umask) keeps its wider permissions, and decisions can
+	// carry argument values in their reasons, so tighten on open.
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
 	return &AuditLog{f: f, enc: json.NewEncoder(f)}, nil
 }
 
