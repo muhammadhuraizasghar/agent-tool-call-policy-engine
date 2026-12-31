@@ -189,6 +189,17 @@ func (e *Engine) Evaluate(call Call) Decision {
 	now := e.now().UTC()
 	d := Decision{Tool: call.Tool, AgentID: call.AgentID, Timestamp: now}
 
+	// A blank tool name is a malformed call, not a wildcard match: a
+	// "*" allow rule (or a default allow) would otherwise approve a
+	// call that names no tool at all. The HTTP handler checks this,
+	// but library and CLI callers bypassed that guard.
+	if strings.TrimSpace(call.Tool) == "" {
+		d.Action = Deny
+		d.Reason = "tool name is required"
+		e.record(d)
+		return d
+	}
+
 	matched := false
 	for i := range e.file.Rules {
 		r := &e.file.Rules[i]

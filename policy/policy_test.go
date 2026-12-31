@@ -362,3 +362,15 @@ func TestAuditLogAppendsAcrossReopen(t *testing.T) {
 		t.Errorf("audit log permissions = %o, want 600", perm)
 	}
 }
+
+func TestEvaluateBlankToolIsDenied(t *testing.T) {
+	// Even a wildcard allow rule plus default allow must not approve a
+	// call that names no tool.
+	e := mustParse(t, "version: 1\ndefault: allow\nrules:\n  - name: all\n    tool: '*'\n    action: allow\n")
+	for _, tool := range []string{"", "   "} {
+		d := e.Evaluate(Call{Tool: tool})
+		if d.Action != Deny {
+			t.Errorf("tool %q: got %s, want deny", tool, d.Action)
+		}
+	}
+}
