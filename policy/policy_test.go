@@ -388,3 +388,15 @@ func TestParseRejectsUnsupportedVersionAndPaddedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRejectsEmptyArgumentPatterns(t *testing.T) {
+	for name, doc := range map[string]string{
+		"empty allow pattern": "version: 1\nrules:\n  - name: r\n    tool: fs.read\n    action: allow\n    arg_patterns:\n      path: ''\n",
+		"empty deny pattern":  "version: 1\nrules:\n  - name: r\n    tool: fs.read\n    action: allow\n    arg_deny_patterns:\n      path: ''\n",
+		"blank argument name": "version: 1\nrules:\n  - name: r\n    tool: fs.read\n    action: allow\n    arg_patterns:\n      ' ': '^/tmp/'\n",
+	} {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("%s: Parse succeeded, want error", name)
+		}
+	}
+}

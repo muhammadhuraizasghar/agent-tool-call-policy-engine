@@ -189,6 +189,16 @@ func compileAll(patterns map[string]string) (map[string]*regexp.Regexp, error) {
 	}
 	out := make(map[string]*regexp.Regexp, len(patterns))
 	for arg, pattern := range patterns {
+		// An empty pattern compiles and matches every value: in
+		// arg_patterns it turns a gated allow into an ungated one,
+		// and in arg_deny_patterns it denies every call carrying the
+		// argument. Both are config typos, not intent.
+		if strings.TrimSpace(arg) == "" {
+			return nil, fmt.Errorf("argument name must not be blank")
+		}
+		if pattern == "" {
+			return nil, fmt.Errorf("argument %q: pattern must not be empty", arg)
+		}
 		re, err := regexp.Compile(pattern)
 		if err != nil {
 			return nil, fmt.Errorf("argument %q: %w", arg, err)
