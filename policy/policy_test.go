@@ -212,3 +212,34 @@ func TestParseRejectsSecondDocument(t *testing.T) {
 		t.Fatal("Parse accepted a second YAML document")
 	}
 }
+
+func TestDenyReasonIsDeterministic(t *testing.T) {
+	// Two deny patterns hit the same call; the reported argument must
+	// not depend on Go map iteration order.
+	e := mustParse(t, `
+version: 1
+default: deny
+rules:
+  - name: shell
+    tool: shell.exec
+    action: allow
+    arg_deny_patterns:
+      command: 'rm\s+-rf'
+      cwd: '^/etc'
+      shell: 'sudo'
+`)
+	call := Call{Tool: "shell.exec", Arguments: map[string]any{
+		"command": "rm -rf /", "cwd": "/etc", "shell": "sudo bash",
+	}}
+	first := e.Evaluate(call)
+	if first.Action != Deny || !strings.Contains(first.Reason, `"command"`) {
+		t.Fatalf("want deny naming alphabetically first argument, got %s %q",
+			first.Action, first.Reason)
+	}
+	for i := 0; i < 50; i++ {
+		if d := e.Evaluate(call); d.Reason != first.Reason {
+			t.Fatalf("evaluation %d: reason changed to %q", i, d.Reason)
+		}
+	}
+}
+

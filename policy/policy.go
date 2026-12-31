@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -296,7 +297,17 @@ func matchAll(res map[string]*regexp.Regexp, args map[string]any) bool {
 }
 
 func matchAny(res map[string]*regexp.Regexp, args map[string]any) (string, string, bool) {
-	for arg, re := range res {
+	// Sorted argument names: when several deny patterns hit, the one
+	// reported in the reason and audit log must be the same on every
+	// evaluation. Map iteration order would make identical calls
+	// produce different reasons run to run.
+	names := make([]string, 0, len(res))
+	for arg := range res {
+		names = append(names, arg)
+	}
+	sort.Strings(names)
+	for _, arg := range names {
+		re := res[arg]
 		if v, ok := args[arg]; ok && re.MatchString(argString(v)) {
 			return arg, re.String(), true
 		}
