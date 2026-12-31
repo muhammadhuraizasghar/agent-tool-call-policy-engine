@@ -11,6 +11,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -77,8 +78,8 @@ func runEval(args []string) error {
 	if err != nil {
 		return err
 	}
-	var call policy.Call
-	if err := json.Unmarshal([]byte(*callJSON), &call); err != nil {
+	call, err := decodeCall(bytes.NewReader([]byte(*callJSON)))
+	if err != nil {
 		return fmt.Errorf("parse -call: %w", err)
 	}
 	d := engine.Evaluate(call)
@@ -93,6 +94,23 @@ func runEval(args []string) error {
 		os.Exit(2)
 	}
 	return nil
+}
+
+// decodeCall strictly decodes one tool call: unknown fields (a typo'd
+// "arguements" would silently drop every argument, including the ones
+// deny patterns inspect) and trailing data after the JSON object are
+// errors, not silently ignored.
+func decodeCall(r interface{ Read([]byte) (int, error) }) (policy.Call, error) {
+	var call policy.Call
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&call); err != nil {
+		return call, err
+	}
+	if dec.More() {
+		return call, fmt.Errorf("trailing data after JSON object")
+	}
+	return call, nil
 }
 
 func runDemo(args []string) error {
@@ -138,8 +156,8 @@ func runServe(args []string) error {
 		fmt.Fprintln(w, `{"status":"ok"}`)
 	})
 	mux.HandleFunc("POST /evaluate", func(w http.ResponseWriter, r *http.Request) {
-		var call policy.Call
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&call); err != nil {
+		call, err := decodeCall(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
 			http.Error(w, `{"error":"invalid JSON body"}`, http.StatusBadRequest)
 			return
 		}
