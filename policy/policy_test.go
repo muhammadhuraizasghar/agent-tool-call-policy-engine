@@ -243,3 +243,32 @@ rules:
 	}
 }
 
+func TestRateLimitAppliesToRequireApproval(t *testing.T) {
+	// A limit on a require-approval rule protects the reviewers'
+	// queue; it must not be silently ignored.
+	e := mustParse(t, `
+version: 1
+default: deny
+rules:
+  - name: email-approval
+    tool: email.send
+    action: require-approval
+    max_calls_per_minute: 2
+`)
+	now := time.Date(2026, 12, 30, 23, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	call := Call{Tool: "email.send", Arguments: map[string]any{"to": "a@b.c"}}
+	for i := 0; i < 2; i++ {
+		if d := e.Evaluate(call); d.Action != RequireApproval {
+			t.Fatalf("call %d: got %s, want require-approval", i+1, d.Action)
+		}
+	}
+	if d := e.Evaluate(call); d.Action != Deny || !strings.Contains(d.Reason, "rate limit") {
+		t.Fatalf("3rd call: got %s %q, want rate-limit deny", d.Action, d.Reason)
+	}
+	now = now.Add(61 * time.Second)
+	if d := e.Evaluate(call); d.Action != RequireApproval {
+		t.Fatalf("after window: got %s, want require-approval", d.Action)
+	}
+}
+

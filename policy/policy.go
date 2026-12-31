@@ -45,7 +45,9 @@ type Rule struct {
 	// when matched, make the rule apply as a deny regardless of Action.
 	// Use it for dangerous argument values such as "rm -rf" or "..".
 	ArgDenyPatterns map[string]string `yaml:"arg_deny_patterns"`
-	// MaxCallsPerMinute, when > 0, rate-limits matching calls.
+	// MaxCallsPerMinute, when > 0, rate-limits matching allow and
+	// require-approval decisions; calls past the limit are denied.
+	// It has no effect on deny rules, which already refuse the call.
 	MaxCallsPerMinute int `yaml:"max_calls_per_minute"`
 
 	argRes     map[string]*regexp.Regexp
@@ -208,7 +210,10 @@ func (e *Engine) Evaluate(call Call) Decision {
 		if d.Reason == "" {
 			d.Reason = fmt.Sprintf("matched rule %q", r.Name)
 		}
-		if r.Action == Allow && r.MaxCallsPerMinute > 0 && !e.takeToken(r, now) {
+		// Rate limits guard approval queues as well as execution: an
+		// agent spamming require-approval calls can flood the human
+		// reviewers even though nothing runs unattended.
+		if r.Action != Deny && r.MaxCallsPerMinute > 0 && !e.takeToken(r, now) {
 			d.Action = Deny
 			d.Reason = fmt.Sprintf("rate limit exceeded: %d calls/minute for rule %q", r.MaxCallsPerMinute, r.Name)
 		}
