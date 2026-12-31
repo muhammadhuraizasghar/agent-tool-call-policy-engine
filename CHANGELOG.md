@@ -4,6 +4,18 @@
 
 ### Fixed
 
+- Calls with a blank tool name are denied instead of matching wildcard
+  allow rules or a default allow.
+- Unsupported policy versions, rule names/tool patterns with
+  surrounding whitespace, and empty argument patterns (which match
+  every value) are rejected at load time.
+- Opening a pre-existing audit log tightens its permissions to 0600;
+  previously only newly created logs got that mode.
+- CLI and HTTP call JSON is decoded strictly: unknown fields and
+  trailing data are errors, so a typo cannot silently drop arguments.
+- Policy-authoring guide corrected: rate limits apply to
+  require-approval rules as well as allow rules.
+
 - Deny reasons are deterministic when several deny patterns match the
   same call: the alphabetically first argument is always reported,
   instead of whichever the map iteration happened to visit first.

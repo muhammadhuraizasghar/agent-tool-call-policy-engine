@@ -31,10 +31,21 @@ schema require it.
 Omitting `default` means deny. Set `default: allow` only when every
 tool the agent can reach already has an explicit rule, because any new
 tool then becomes callable the day it is added. `max_calls_per_minute`
-applies to allow rules only and uses a sliding one-minute window per
-rule, shared across agents; calls denied by the limit do not consume
-quota. Require-approval rules are not rate limited, since a human is
-already in the loop.
+applies to allow and require-approval rules and uses a sliding
+one-minute window per rule, shared across agents; calls denied by the
+limit do not consume quota. Rate limiting approval rules matters even
+though a human is in the loop: without it, a looping agent can flood
+the reviewers with approval requests. It has no effect on deny rules,
+which already refuse the call.
+
+A few load-time and call-time checks fail closed. Only `version: 1`
+policies load; rule names and tool patterns with surrounding
+whitespace are rejected rather than silently never matching, and an
+empty argument pattern is rejected because it would match every
+value. A call with a blank tool name is denied even under a wildcard
+allow rule, and the CLI and HTTP handler reject call JSON with unknown
+fields or trailing data, so a typo such as `arguements` cannot quietly
+drop the arguments that deny patterns inspect.
 
 ## Testing a policy before shipping it
 
