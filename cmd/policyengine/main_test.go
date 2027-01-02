@@ -21,3 +21,15 @@ func TestDecodeCallStrict(t *testing.T) {
 		}
 	}
 }
+
+func TestSubcommandsRejectPositionalArguments(t *testing.T) {
+	if err := runEval([]string{"extra"}); err == nil {
+		t.Error("runEval accepted a positional argument")
+	}
+	if err := runDemo([]string{"extra"}); err == nil {
+		t.Error("runDemo accepted a positional argument")
+	}
+	if err := runServe([]string{"extra"}); err == nil {
+		t.Error("runServe accepted a positional argument")
+	}
+}

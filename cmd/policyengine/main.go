@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/muhammadhuraizasghar/agent-tool-call-policy-engine/policy"
 )
@@ -71,6 +72,12 @@ func runEval(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		// A stray positional argument usually means a flag was mistyped
+		// or placed after it; ignoring it would run with defaults the
+		// operator never asked for.
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
 	if *callJSON == "" {
 		return fmt.Errorf("-call is required")
 	}
@@ -119,6 +126,12 @@ func runDemo(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		// A stray positional argument usually means a flag was mistyped
+		// or placed after it; ignoring it would run with defaults the
+		// operator never asked for.
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
 	engine, err := loadEngine(*policyPath, "")
 	if err != nil {
 		return err
@@ -145,6 +158,12 @@ func runServe(args []string) error {
 	auditPath := fs.String("audit", "decisions.jsonl", "JSONL audit log path")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 {
+		// A stray positional argument usually means a flag was mistyped
+		// or placed after it; ignoring it would run with defaults the
+		// operator never asked for.
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
 	engine, err := loadEngine(*policyPath, *auditPath)
 	if err != nil {
