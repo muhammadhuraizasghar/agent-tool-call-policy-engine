@@ -456,3 +456,24 @@ func TestEvaluatePaddedToolIsDenied(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluateNumericArgumentPatterns(t *testing.T) {
+	e := mustParse(t, `
+version: 1
+default: deny
+rules:
+  - name: big-transfer
+    tool: payment.send
+    action: require-approval
+    arg_patterns:
+      amount: '^1000000$'
+`)
+	d := e.Evaluate(Call{Tool: "payment.send", Arguments: map[string]any{"amount": float64(1000000)}})
+	if d.Action != RequireApproval || d.Rule != "big-transfer" {
+		t.Fatalf("got %+v, want require-approval from big-transfer", d)
+	}
+	d = e.Evaluate(Call{Tool: "payment.send", Arguments: map[string]any{"amount": float64(999999)}})
+	if d.Action != Deny {
+		t.Fatalf("got %+v, want deny for a different amount", d)
+	}
+}

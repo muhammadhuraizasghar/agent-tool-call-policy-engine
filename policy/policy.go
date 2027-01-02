@@ -10,9 +10,11 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -335,6 +337,14 @@ func argString(v any) string {
 		return t
 	case nil:
 		return ""
+	case float64:
+		// JSON numbers decode as float64, and %v renders 1000000 as
+		// 1e+06, so a pattern written as ^1000000$ never matches the
+		// value the policy author meant. Render integral values plainly.
+		if t == math.Trunc(t) && math.Abs(t) < 1e15 {
+			return strconv.FormatInt(int64(t), 10)
+		}
+		return strconv.FormatFloat(t, 'f', -1, 64)
 	default:
 		return fmt.Sprintf("%v", t)
 	}
