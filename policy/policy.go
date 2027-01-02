@@ -228,6 +228,15 @@ func (e *Engine) Evaluate(call Call) Decision {
 		e.record(d)
 		return d
 	}
+	// A padded name (" fs.read") matches no exact rule, so it falls
+	// through to a wildcard allow or the default instead of the rule
+	// written for that tool. Treat it as malformed, like a blank name.
+	if call.Tool != strings.TrimSpace(call.Tool) {
+		d.Action = Deny
+		d.Reason = "tool name must not have surrounding whitespace"
+		e.record(d)
+		return d
+	}
 
 	matched := false
 	for i := range e.file.Rules {

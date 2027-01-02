@@ -446,3 +446,13 @@ rules:
 		}
 	}
 }
+
+func TestEvaluatePaddedToolIsDenied(t *testing.T) {
+	e := mustParse(t, "version: 1\ndefault: allow\nrules:\n  - name: any\n    tool: '*'\n    action: allow\n")
+	for _, tool := range []string{" fs.read", "fs.read ", "\tfs.read"} {
+		d := e.Evaluate(Call{Tool: tool, Arguments: map[string]any{"path": "README.md"}})
+		if d.Action != Deny {
+			t.Errorf("tool %q: got %s, want deny", tool, d.Action)
+		}
+	}
+}
