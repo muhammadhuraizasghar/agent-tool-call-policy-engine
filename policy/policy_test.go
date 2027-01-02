@@ -419,3 +419,30 @@ func TestAuditLogTightensExistingFilePermissions(t *testing.T) {
 		t.Errorf("permissions = %o, want 600", perm)
 	}
 }
+
+func TestParseRejectsPaddedArgumentNames(t *testing.T) {
+	for name, doc := range map[string]string{
+		"arg_patterns": `
+version: 1
+rules:
+  - name: r
+    tool: fs.read
+    action: allow
+    arg_patterns:
+      " path": '^docs/'
+`,
+		"arg_deny_patterns": `
+version: 1
+rules:
+  - name: r
+    tool: fs.read
+    action: allow
+    arg_deny_patterns:
+      "path ": '/etc/'
+`,
+	} {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("%s: Parse succeeded, want error for padded argument name", name)
+		}
+	}
+}

@@ -196,6 +196,11 @@ func compileAll(patterns map[string]string) (map[string]*regexp.Regexp, error) {
 		if strings.TrimSpace(arg) == "" {
 			return nil, fmt.Errorf("argument name must not be blank")
 		}
+		// " path" never equals the call's "path" argument, so a padded
+		// name silently disables the pattern it was meant to enforce.
+		if arg != strings.TrimSpace(arg) {
+			return nil, fmt.Errorf("argument %q: name must not have surrounding whitespace", arg)
+		}
 		if pattern == "" {
 			return nil, fmt.Errorf("argument %q: pattern must not be empty", arg)
 		}
