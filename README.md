@@ -66,7 +66,7 @@ rules:
     reason: outbound email is irreversible
 ```
 
-Tool names support `*` globs (`email.*`, `*`). Argument patterns are regular expressions matched against the argument's string form, so numbers, booleans and nested JSON values are matched as text too. Rate limits use a sliding one-minute window per rule and apply to `require-approval` rules as well as `allow` rules, so an agent cannot flood the human reviewers; calls past the limit are denied. Operating notes for rate limits and the audit log are in [`docs/rate-limits-and-audit-log.md`](docs/rate-limits-and-audit-log.md), and rule-writing guidance is in [`docs/policy-authoring.md`](docs/policy-authoring.md).
+Tool names support `*` globs (`email.*`, `*`). Argument patterns are regular expressions matched against the argument's string form, so numbers, booleans and nested JSON values are matched as text too; integral numbers render in plain decimal form (`1000000`, not `1e+06`), so patterns can be written the way the value reads in JSON. Rate limits use a sliding one-minute window per rule and apply to `require-approval` rules as well as `allow` rules, so an agent cannot flood the human reviewers; calls past the limit are denied. Operating notes for rate limits and the audit log are in [`docs/rate-limits-and-audit-log.md`](docs/rate-limits-and-audit-log.md), and rule-writing guidance is in [`docs/policy-authoring.md`](docs/policy-authoring.md).
 
 A complete example covering filesystem, shell, email, and database tools is in [`examples/policy.yaml`](examples/policy.yaml).
 
@@ -105,7 +105,7 @@ Policy checks add microseconds, not milliseconds, so they can run on every tool 
 go test ./...
 ```
 
-Table-driven tests cover allow/deny/require-approval paths, path traversal, dangerous commands, glob matching, rate-limit windows for both allow and require-approval rules, deterministic deny reasons when several patterns hit, non-string argument matching, policy validation errors, fail-closed default, and the audit log format, append-on-reopen behaviour and file permissions.
+Table-driven tests cover allow/deny/require-approval paths, path traversal, dangerous commands, glob matching, rate-limit windows for both allow and require-approval rules, deterministic deny reasons when several patterns hit, non-string argument matching, policy validation errors (including padded rule, tool and argument names), padded tool names in calls, numeric argument patterns, stray CLI arguments, fail-closed default, and the audit log format, append-on-reopen behaviour and file permissions.
 
 ## Design decisions
 

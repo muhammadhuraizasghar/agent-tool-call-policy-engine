@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- Argument pattern names with surrounding whitespace (`" path"`) are
+  rejected at load time; they never match a call argument, so the
+  pattern was silently disabled.
+- Calls with a padded tool name (`" fs.read"`) are denied instead of
+  falling through exact rules to a wildcard allow or the default.
+- Numeric arguments match in plain decimal form: a JSON amount of
+  1000000 now matches `^1000000$` instead of rendering as `1e+06`.
+- The `eval`, `demo` and `serve` subcommands reject stray positional
+  arguments instead of silently running with default flags.
+
 - Calls with a blank tool name are denied instead of matching wildcard
   allow rules or a default allow.
 - Unsupported policy versions, rule names/tool patterns with
